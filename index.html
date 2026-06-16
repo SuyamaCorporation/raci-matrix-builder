@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RACI マトリクス ビルダー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .cell-R { background-color: rgba(34,197,94,0.15); }
+  .cell-A { background-color: rgba(59,130,246,0.2); font-weight: 600; }
+  .cell-C { background-color: rgba(234,179,8,0.15); }
+  .cell-I { background-color: rgba(148,163,184,0.15); }
+  .row-warn { background-color: rgba(239,68,68,0.08); }
+  th, td { border: 1px solid #e2e8f0; }
+  td.role-cell { cursor: pointer; user-select: none; }
+  td.role-cell:hover { filter: brightness(0.95); }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+<header class="bg-white shadow-sm border-b">
+  <div class="max-w-7xl mx-auto px-4 py-4">
+    <h1 class="text-xl sm:text-2xl font-bold">RACI マトリクス ビルダー</h1>
+    <p class="text-sm text-slate-600 mt-1">タスク × 人物の責任配分マトリクス。R=Responsible / A=Accountable / C=Consulted / I=Informed。検証ルール: タスク毎 A=1 必須 / R≧1 必須</p>
+  </div>
+</header>
+
+<main class="flex-1 max-w-7xl w-full mx-auto px-4 py-6 space-y-4">
+  <section aria-label="プロジェクトタブ">
+    <div class="flex flex-wrap gap-2 items-center">
+      <div id="projectTabs" class="flex flex-wrap gap-2" role="tablist"></div>
+      <button id="renameBtn" class="ml-auto text-sm px-3 py-1 border rounded hover:bg-slate-100">名称変更</button>
+      <button id="mdBtn" class="text-sm px-3 py-1 border rounded hover:bg-slate-100">Markdown</button>
+      <button id="csvBtn" class="text-sm px-3 py-1 border rounded hover:bg-slate-100">CSV</button>
+      <button id="clearBtn" class="text-sm px-3 py-1 border rounded hover:bg-red-50 hover:text-red-700">全クリア</button>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4">
+    <h2 class="font-semibold mb-3">登録</h2>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <form id="taskForm" class="flex gap-2" aria-label="タスク追加">
+        <input id="taskInput" type="text" maxlength="50" required class="flex-1 border rounded px-2 py-1 text-sm" placeholder="タスク名（最大30件）">
+        <button class="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1 rounded">タスク追加</button>
+      </form>
+      <form id="personForm" class="flex gap-2" aria-label="人物追加">
+        <input id="personInput" type="text" maxlength="30" required class="flex-1 border rounded px-2 py-1 text-sm" placeholder="人物名（最大10名）">
+        <button class="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1 rounded">人物追加</button>
+      </form>
+    </div>
+    <div class="mt-2 text-xs text-slate-500">
+      セルをクリックで <span class="cell-R px-1">R</span> → <span class="cell-A px-1">A</span> → <span class="cell-C px-1">C</span> → <span class="cell-I px-1">I</span> → 空 の順に切替
+    </div>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4 overflow-x-auto">
+    <h2 class="font-semibold mb-3">マトリクス</h2>
+    <table id="matrix" class="min-w-full text-sm">
+      <thead><tr id="headerRow"></tr></thead>
+      <tbody id="bodyRows"></tbody>
+    </table>
+    <p id="warnings" class="mt-3 text-sm text-red-700"></p>
+  </section>
+
+  <footer class="text-xs text-slate-500 pt-4 border-t">
+    ローカル処理のみ・外部送信なし。localStorage キー prefix <code>app665_</code>
+  </footer>
+</main>
+
+<script>
+'use strict';
+const STORAGE_KEY = 'app665_state';
+const MAX_TASKS = 30;
+const MAX_PEOPLE = 10;
+const MAX_PROJECTS = 3;
+const ROLES = ['', 'R', 'A', 'C', 'I'];
+
+let state = loadState();
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && p.projects) return p;
+    }
+  } catch (e) {}
+  return {
+    activeProject: 0,
+    projects: Array.from({length: MAX_PROJECTS}, (_, i) => ({
+      name: `Project ${i+1}`,
+      tasks: [],
+      people: [],
+      assignments: {}
+    }))
+  };
+}
+function saveState() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+}
+function currentProject() { return state.projects[state.activeProject]; }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+function key(taskId, personId) { return taskId + '|' + personId; }
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+}
+
+function renderTabs() {
+  const wrap = document.getElementById('projectTabs');
+  wrap.innerHTML = '';
+  state.projects.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = p.name;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', i === state.activeProject ? 'true' : 'false');
+    b.className = (i === state.activeProject
+      ? 'bg-blue-600 text-white'
+      : 'bg-white border hover:bg-slate-100') + ' text-sm px-3 py-1 rounded';
+    b.addEventListener('click', () => {
+      state.activeProject = i;
+      saveState();
+      renderAll();
+    });
+    wrap.appendChild(b);
+  });
+}
+
+function renderMatrix() {
+  const proj = currentProject();
+  const head = document.getElementById('headerRow');
+  head.innerHTML = '<th class="bg-slate-100 px-2 py-1 text-left sticky left-0 z-10">タスク \\ 人物</th>';
+  proj.people.forEach(p => {
+    const th = document.createElement('th');
+    th.className = 'bg-slate-100 px-2 py-1';
+    th.innerHTML = `${escapeHtml(p.name)} <button type="button" class="text-xs text-slate-400 hover:text-red-600 ml-1" data-del-person="${p.id}" aria-label="${escapeHtml(p.name)} 削除">×</button>`;
+    head.appendChild(th);
+  });
+
+  const body = document.getElementById('bodyRows');
+  body.innerHTML = '';
+  const warnings = [];
+  proj.tasks.forEach(t => {
+    const tr = document.createElement('tr');
+    const cells = proj.people.map(p => proj.assignments[key(t.id, p.id)] || '');
+    const aCount = cells.filter(x => x === 'A').length;
+    const rCount = cells.filter(x => x === 'R').length;
+    const warn = (aCount !== 1) || (rCount < 1);
+    if (warn) tr.classList.add('row-warn');
+    if (aCount !== 1) warnings.push(`「${t.name}」: A は 1 つでなければなりません（現在 ${aCount}）`);
+    if (rCount < 1) warnings.push(`「${t.name}」: R が 1 つ以上必要です（現在 ${rCount}）`);
+
+    const th = document.createElement('th');
+    th.className = 'bg-slate-50 px-2 py-1 text-left sticky left-0 font-normal';
+    th.innerHTML = `${escapeHtml(t.name)} <button type="button" class="text-xs text-slate-400 hover:text-red-600 ml-1" data-del-task="${t.id}" aria-label="${escapeHtml(t.name)} 削除">×</button>`;
+    tr.appendChild(th);
+    proj.people.forEach((p, idx) => {
+      const td = document.createElement('td');
+      const role = cells[idx];
+      td.className = 'role-cell px-2 py-1 text-center ' + (role ? 'cell-' + role : '');
+      td.textContent = role || '';
+      td.setAttribute('role', 'button');
+      td.setAttribute('tabindex', '0');
+      td.setAttribute('aria-label', `${t.name} × ${p.name} ${role || '未設定'}`);
+      td.addEventListener('click', () => cycleRole(t.id, p.id));
+      td.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cycleRole(t.id, p.id); }
+      });
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
+
+  if (!proj.tasks.length || !proj.people.length) {
+    body.innerHTML = `<tr><td class="px-2 py-3 text-slate-400" colspan="${proj.people.length + 1 || 2}">タスクと人物を追加してください</td></tr>`;
+  }
+
+  document.querySelectorAll('[data-del-task]').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    deleteTask(b.dataset.delTask);
+  }));
+  document.querySelectorAll('[data-del-person]').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    deletePerson(b.dataset.delPerson);
+  }));
+
+  document.getElementById('warnings').innerHTML = warnings.length
+    ? '⚠ 警告:<br>' + warnings.slice(0, 10).map(escapeHtml).join('<br>')
+    : '<span class="text-green-700">✓ 検証 OK（全タスク A=1 & R≧1）</span>';
+}
+
+function cycleRole(taskId, personId) {
+  const proj = currentProject();
+  const k = key(taskId, personId);
+  const cur = proj.assignments[k] || '';
+  const idx = ROLES.indexOf(cur);
+  const next = ROLES[(idx + 1) % ROLES.length];
+  if (next) proj.assignments[k] = next;
+  else delete proj.assignments[k];
+  saveState();
+  renderMatrix();
+}
+
+function addTask(e) {
+  e.preventDefault();
+  const proj = currentProject();
+  if (proj.tasks.length >= MAX_TASKS) { alert('タスク上限 ' + MAX_TASKS); return; }
+  const v = document.getElementById('taskInput').value.trim();
+  if (!v) return;
+  proj.tasks.push({ id: uid(), name: v.slice(0, 50) });
+  saveState();
+  e.target.reset();
+  renderMatrix();
+}
+function addPerson(e) {
+  e.preventDefault();
+  const proj = currentProject();
+  if (proj.people.length >= MAX_PEOPLE) { alert('人物上限 ' + MAX_PEOPLE); return; }
+  const v = document.getElementById('personInput').value.trim();
+  if (!v) return;
+  proj.people.push({ id: uid(), name: v.slice(0, 30) });
+  saveState();
+  e.target.reset();
+  renderMatrix();
+}
+function deleteTask(id) {
+  if (!confirm('タスク削除しますか？')) return;
+  const proj = currentProject();
+  proj.tasks = proj.tasks.filter(t => t.id !== id);
+  Object.keys(proj.assignments).forEach(k => { if (k.startsWith(id + '|')) delete proj.assignments[k]; });
+  saveState();
+  renderMatrix();
+}
+function deletePerson(id) {
+  if (!confirm('人物削除しますか？')) return;
+  const proj = currentProject();
+  proj.people = proj.people.filter(p => p.id !== id);
+  Object.keys(proj.assignments).forEach(k => { if (k.endsWith('|' + id)) delete proj.assignments[k]; });
+  saveState();
+  renderMatrix();
+}
+
+function exportMarkdown() {
+  const proj = currentProject();
+  if (!proj.tasks.length || !proj.people.length) { alert('タスクと人物を追加してください'); return; }
+  const header = '| タスク \\ 人物 | ' + proj.people.map(p => p.name).join(' | ') + ' |';
+  const sep = '|' + Array(proj.people.length + 1).fill('---').join('|') + '|';
+  const rows = proj.tasks.map(t =>
+    '| ' + t.name + ' | ' + proj.people.map(p => proj.assignments[key(t.id, p.id)] || '').join(' | ') + ' |'
+  );
+  const md = `# ${proj.name} — RACI マトリクス\n\n` + [header, sep, ...rows].join('\n');
+  downloadFile(`${proj.name}-raci.md`, md, 'text/markdown');
+}
+function exportCsv() {
+  const proj = currentProject();
+  const header = ['Task', ...proj.people.map(p => p.name)].join(',');
+  const rows = proj.tasks.map(t =>
+    [t.name, ...proj.people.map(p => proj.assignments[key(t.id, p.id)] || '')].map(csvCell).join(',')
+  );
+  downloadFile(`${proj.name}-raci.csv`, [header, ...rows].join('\n'), 'text/csv');
+}
+function csvCell(v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function downloadFile(name, content, mime) {
+  const blob = new Blob([content], {type: mime});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
+}
+function renameProject() {
+  const proj = currentProject();
+  const n = prompt('プロジェクト名', proj.name);
+  if (n === null) return;
+  proj.name = n.trim().slice(0, 30) || proj.name;
+  saveState();
+  renderTabs();
+}
+function clearAll() {
+  if (!confirm('現プロジェクトの全データをクリアしますか？')) return;
+  const proj = currentProject();
+  proj.tasks = []; proj.people = []; proj.assignments = {};
+  saveState();
+  renderMatrix();
+}
+
+function renderAll() { renderTabs(); renderMatrix(); }
+
+document.getElementById('taskForm').addEventListener('submit', addTask);
+document.getElementById('personForm').addEventListener('submit', addPerson);
+document.getElementById('renameBtn').addEventListener('click', renameProject);
+document.getElementById('mdBtn').addEventListener('click', exportMarkdown);
+document.getElementById('csvBtn').addEventListener('click', exportCsv);
+document.getElementById('clearBtn').addEventListener('click', clearAll);
+
+renderAll();
+</script>
+</body>
+</html>
